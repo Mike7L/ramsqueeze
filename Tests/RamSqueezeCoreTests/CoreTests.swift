@@ -4,7 +4,9 @@ import XCTest
 
 final class CoreTests: XCTestCase {
     func testModeLevelParsing() {
+        XCTAssertEqual(ModeLevel.parse("light"), .soft)
         XCTAssertEqual(ModeLevel.parse("soft"), .soft)
+        XCTAssertEqual(ModeLevel.parse("deep"), .hard)
         XCTAssertEqual(ModeLevel.parse("HARD"), .hard)
         XCTAssertEqual(ModeLevel.parse("extra-hard"), .extraHard)
         XCTAssertEqual(ModeLevel.parse("extra-hard-squeeze"), .extraHardSqueeze)

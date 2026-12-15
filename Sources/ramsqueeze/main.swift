@@ -3,51 +3,52 @@ import RamSqueezeCore
 
 private func printUsage() {
     let text = """
-    ramsqueeze \(Targets.version) - Maximize free RAM & Metal GPU memory on macOS for a single local LLM.
+    ramsqueeze \(Targets.version) - Free RAM & raise Metal GPU memory on Apple Silicon Macs for local LLMs.
 
-    USAGE:
-      ramsqueeze <subcommand> [options]
+    QUICK START:
+      ramsqueeze                     Show current RAM, Metal GPU cap, and reclaimable memory
+      ramsqueeze preview [level]     Dry-run preview of what will be closed or tuned (safe)
+      ramsqueeze on [level]          Enter LLM mode (default: deep). Shorthand: `ramsqueeze max`
+      ramsqueeze off                 Restore Finder, LaunchAgents, Spotlight, and Metal limit
+      ramsqueeze run [level] -- <cmd>  Squeeze, run <cmd>, and auto-restore on exit or Ctrl-C
 
-    SUBCOMMANDS:
-      status              Show current memory budget, top consumers, and reclaimable targets (default)
-      enter               Enter LLM mode (close apps/daemons, raise iogpu.wired_limit_mb, purge)
-      exit                Restore LaunchAgents, Spotlight, Finder, sleep settings, and Metal limit
-      run -- <cmd...>     Enter LLM mode, run <cmd>, and automatically restore on exit/Ctrl-C
-      headless-prep       Check SSH/FileVault/sleep readiness and prep for GUI Log Out
-      night status        Show autonomous night LaunchDaemon status, power, and last JSON result
-      night arm "<cmd>"   Arm a one-shot root LaunchDaemon job (survives GUI Log Out)
-      night disarm        Unload LaunchDaemon, cancel wake timer, and exit active LLM mode
+    LEVELS & TRADEOFFS:
+      light      Safe & minimal (no sudo). Quits GUI apps (keeps Finder & terminals) + sync helpers.
+                 Tradeoff: modest savings (~0.5-1.5 GB), Metal GPU cap unchanged.
+      deep       Balanced (default, uses sudo). + Unloads user LaunchAgents, pauses Spotlight,
+                 raises Metal GPU cap (total - 1.75 GB), runs purge.
+                 Tradeoff: Spotlight & background sync paused until `ramsqueeze off`.
+      max        Maximum GUI squeeze (uses sudo). + Quits Finder & unused terminals, pauses 100+
+                 Apple background/AI agents, diet-restarts Dock/ControlCenter, synthetic Jetsam
+                 reclaim, raises Metal GPU cap (total - 1 GB).
+                 Tradeoff: Finder & widgets close until `ramsqueeze off` (active terminal stays open).
 
-    LEVELS (--level <name>):
-      soft                Quit GUI apps (keeping Finder & terminals) + heavy user background processes
-      hard                + Unload user LaunchAgents, pause Spotlight, raise Metal limit, purge (default)
-      extra-hard          + Quit Finder & unused terminals, global LaunchAgents/daemons, ~60 Apple agents,
-                            synthetic memory_pressure reclaim, higher Metal limit (total - 1280 MB)
-      extra-hard-squeeze  + ~140 Apple agents, root/on-device AI workers, system daemons, widgets/runtimes,
-        (aliases:           diet-restart bloated KeepAlive daemons, 2x pressure+purge, Metal total - 1024 MB
-         squeeze, max)
-      headless            + For SSH after GUI Log Out: skips GUI/Finder, protects Tailscale, disables sleep
-        (alias: ssh)        at login screen, squeezes daemons/AI workers, Metal total - 896 MB
+    ADVANCED MODES (for maximum RAM via GUI Log Out):
+      headless-prep                  Check SSH/FileVault/sleep readiness for GUI Log Out
+      ramsqueeze headless            SSH mode after Log Out (Metal cap: total - 896 MB)
+      ramsqueeze night arm "<cmd>"   One-shot overnight LaunchDaemon job (survives Log Out)
+      ramsqueeze night status        Show night job status, power, and last JSON report
+      ramsqueeze night disarm        Cancel night job and restore normal macOS state
 
     COMMON OPTIONS:
-      --level <level>         Reclamation level (default: hard; `night arm` defaults to headless)
-      --dry-run               Preview actions and generated plists without changing anything
+      --dry-run               Preview actions without changing anything
+      --keep <AppName>        Keep a specific app/agent open (repeatable)
+      --kill-proc <ProcName>  Also stop a specific background process (repeatable)
       --wired-limit-mb <MB>   Override iogpu.wired_limit_mb
-      --keep <AppName>        Extra GUI app/agent pattern to keep (repeatable)
-      --kill-proc <ProcName>  Extra background process basename to stop (repeatable)
-      --kill-finder           Also quit Finder in soft/hard mode
-      --force                 Send SIGTERM to GUI apps that ignore AppleScript quit
       --no-sudo               Skip privileged steps
-      --stop-daemons          Also unload optional third-party /Library/LaunchDaemons in hard mode
-      --disable-wifi          Temporarily disable Wi-Fi (restored on exit)
-      --keep-sleep            Do not set `pmset -a disablesleep 1` in headless / headless-prep
-      --authrestart           With headless-prep, run `sudo fdesetup authrestart` when SSH is up
-      --no-memory-pressure    Skip synthetic critical memory_pressure passes
-      --reopen-apps           With exit, reopen GUI apps closed during enter
+      --reopen-apps           With `off`/`exit`, reopen GUI apps closed during `on`/`enter`
+      --disable-wifi          Temporarily disable Wi-Fi (restored on `off`)
       --caffeinate            Wrap `run` command in `caffeinate`
+      --kill-finder           Also quit Finder in light/deep mode
+      --force                 Send SIGTERM to GUI apps that ignore AppleScript quit
+      --stop-daemons          Also unload optional third-party /Library/LaunchDaemons in deep mode
+      --keep-sleep            Do not disable sleep in headless / headless-prep
+      --authrestart           With headless-prep, run `sudo fdesetup authrestart`
+      --no-memory-pressure    Skip synthetic critical memory_pressure passes
       --allow-kill-ancestors  Allow quitting ancestor processes of this CLI (dangerous)
       --state-dir <path>      Override state/config directory (or set RAMSQUEEZE_HOME)
       --log-dir <path>        Override log directory
+      --level <level>         Explicit level flag (aliases: soft, hard, extra-hard, squeeze, ssh)
 
     NIGHT JOB OPTIONS (ramsqueeze night arm "<cmd>" ...):
       --at <HH:MM>            Schedule start time (24h) and wake Mac 2 min earlier via pmset
@@ -117,7 +118,7 @@ private func parseCommonModeOptions(_ args: [String], defaultLevel: ModeLevel = 
         case "--level":
             let v = takeValue()
             guard let parsed = ModeLevel.parse(v) else {
-                fail("Invalid --level \(v). Choose from: soft, hard, extra-hard, extra-hard-squeeze, headless")
+                fail("Invalid --level \(v). Choose from: light, deep, max, headless")
             }
             opts.level = parsed
         case "--dry-run":
@@ -323,11 +324,24 @@ case "status":
     let (opts, extra) = parseCommonModeOptions(subArgs, defaultLevel: .hard)
     if !extra.isEmpty { fail("Unexpected positional arguments: \(extra.joined(separator: " "))") }
     Darwin.exit(SqueezeController.status(options: opts))
-case "enter":
-    let (opts, extra) = parseCommonModeOptions(subArgs, defaultLevel: .hard)
-    if !extra.isEmpty { fail("Unexpected positional arguments: \(extra.joined(separator: " "))") }
+case "preview":
+    var (opts, extra) = parseCommonModeOptions(subArgs, defaultLevel: .hard)
+    if let firstPos = extra.first, extra.count == 1, let parsed = ModeLevel.parse(firstPos) {
+        opts.level = parsed
+    } else if !extra.isEmpty {
+        fail("Unexpected positional arguments: \(extra.joined(separator: " ")). Example: `ramsqueeze preview max`")
+    }
+    opts.dryRun = true
     Darwin.exit(SqueezeController.enter(options: opts))
-case "exit":
+case "on", "enter":
+    var (opts, extra) = parseCommonModeOptions(subArgs, defaultLevel: .hard)
+    if let firstPos = extra.first, extra.count == 1, let parsed = ModeLevel.parse(firstPos) {
+        opts.level = parsed
+    } else if !extra.isEmpty {
+        fail("Unexpected positional arguments: \(extra.joined(separator: " ")). Example: `ramsqueeze on max`")
+    }
+    Darwin.exit(SqueezeController.enter(options: opts))
+case "off", "exit":
     let (opts, extra) = parseCommonModeOptions(subArgs, defaultLevel: .hard)
     if !extra.isEmpty { fail("Unexpected positional arguments: \(extra.joined(separator: " "))") }
     Darwin.exit(SqueezeController.exit(options: opts))
@@ -336,11 +350,31 @@ case "headless-prep":
     if !extra.isEmpty { fail("Unexpected positional arguments: \(extra.joined(separator: " "))") }
     Darwin.exit(SqueezeController.headlessPrep(options: opts))
 case "run":
-    let (opts, cmdArgs) = parseCommonModeOptions(subArgs, defaultLevel: .hard)
-    guard !cmdArgs.isEmpty else {
-        fail("`run` requires a command after options or `--`, e.g. `ramsqueeze run --level extra-hard-squeeze -- llama-cli ...`")
+    if let dashIdx = subArgs.firstIndex(of: "--") {
+        let beforeDash = Array(subArgs[..<dashIdx])
+        let afterDash = Array(subArgs[(dashIdx + 1)...])
+        var (opts, extraBefore) = parseCommonModeOptions(beforeDash, defaultLevel: .hard)
+        if let firstPos = extraBefore.first, extraBefore.count == 1, let parsed = ModeLevel.parse(firstPos) {
+            opts.level = parsed
+        } else if !extraBefore.isEmpty {
+            fail("Unexpected arguments before `--`: \(extraBefore.joined(separator: " ")). Example: `ramsqueeze run max -- llama-cli ...`")
+        }
+        guard !afterDash.isEmpty else {
+            fail("`run` requires a command after `--`, e.g. `ramsqueeze run max -- llama-cli ...`")
+        }
+        Darwin.exit(SqueezeController.run(options: opts, commandArgs: afterDash))
+    } else {
+        let (opts, cmdArgs) = parseCommonModeOptions(subArgs, defaultLevel: .hard)
+        guard !cmdArgs.isEmpty else {
+            fail("`run` requires a command, e.g. `ramsqueeze run max -- llama-cli ...`")
+        }
+        Darwin.exit(SqueezeController.run(options: opts, commandArgs: cmdArgs))
     }
-    Darwin.exit(SqueezeController.run(options: opts, commandArgs: cmdArgs))
 default:
+    if let shorthandLevel = ModeLevel.parse(subcommand) {
+        let (opts, extra) = parseCommonModeOptions(subArgs, defaultLevel: shorthandLevel)
+        if !extra.isEmpty { fail("Unexpected positional arguments: \(extra.joined(separator: " "))") }
+        Darwin.exit(SqueezeController.enter(options: opts))
+    }
     fail("Unknown subcommand: \(subcommand). Run `ramsqueeze --help`.")
 }

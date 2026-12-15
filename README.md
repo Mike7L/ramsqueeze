@@ -35,29 +35,31 @@ In `headless` mode on an 8 GB M1, macOS + kernel overhead drops to **~1.23 GB** 
 
 ---
 
-## Requirements & Installation
+## Installation
 
-- macOS 13+ on Apple Silicon (works on Intel too, though `iogpu.wired_limit_mb` targets Apple Silicon GPUs)
-- Xcode or Apple Command Line Tools (`swift` 5.9+)
+### Homebrew (recommended)
 
-### Build & install from source
+```bash
+brew install Mike7L/tap/ramsqueeze
+```
+
+### Prebuilt binary (GitHub Releases)
+
+Download the latest macOS binary from [Releases](https://github.com/Mike7L/ramsqueeze/releases):
+
+```bash
+curl -fsSL https://github.com/Mike7L/ramsqueeze/releases/latest/download/ramsqueeze-macos-arm64.tar.gz | tar -xz
+sudo install -m 755 ramsqueeze /usr/local/bin/ramsqueeze
+```
+
+### Build from source
+
+Requires macOS 13+ and Xcode or Apple Command Line Tools (`swift` 5.9+):
 
 ```bash
 git clone https://github.com/Mike7L/ramsqueeze.git
 cd ramsqueeze
-swift build -c release
-```
-
-Install into Homebrew's `bin` on Apple Silicon (no `sudo` needed):
-
-```bash
-PREFIX=/opt/homebrew make install
-```
-
-Or install system-wide into `/usr/local/bin/ramsqueeze`:
-
-```bash
-sudo make install
+PREFIX=/opt/homebrew make install   # or: sudo make install
 ```
 
 Run tests:
@@ -68,46 +70,39 @@ swift test
 
 ---
 
-## Usage
-
-Always preview with `--dry-run` first to inspect what will be closed or tuned:
+## Quick Start
 
 ```bash
-ramsqueeze status
-ramsqueeze enter --level max --dry-run
-```
+# 1. Inspect current RAM, Metal GPU cap, and reclaimable memory
+ramsqueeze
 
-### 1. Interactive GUI Modes (`soft` / `hard` / `extra-hard` / `max`)
+# 2. Preview what will be closed or tuned (safe dry-run, changes nothing)
+ramsqueeze preview max
 
-```bash
-# Enter maximum GUI squeeze (authenticates sudo upfront; keeps only your active terminal open)
-ramsqueeze enter --level max
-
-# Run your local LLM (e.g. llama.cpp)
-llama-cli -hf bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M -fa on -ctk q8_0 -ctv q8_0 -c 4096 -ngl 99
-
-# Restore Finder, LaunchAgents, Spotlight, and default Metal cap
-ramsqueeze exit
-```
-
-Or wrap everything in a single command (automatically restores on exit or `Ctrl-C`):
-
-```bash
-ramsqueeze run --level max -- \
+# 3. Run your local LLM in squeezed mode (auto-restores everything on exit or Ctrl-C)
+ramsqueeze run max -- \
   llama-cli -hf bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M -fa on -ctk q8_0 -ctv q8_0 -c 4096 -ngl 99
 ```
 
-> **Tip:** `ramsqueeze` authenticates `sudo` upfront before closing any apps (required for kernel `iogpu.wired_limit_mb`, `mdutil`, `memory_pressure`, `purge`, and system daemons). To approve `sudo` with Touch ID instead of typing your password, enable `auth sufficient pam_tid.so` in `/etc/pam.d/sudo_local`. Pass `--no-sudo` for user-space cleanup only.
+Or toggle manually:
 
-#### Level Breakdown
+```bash
+ramsqueeze max      # enter max mode (same as: ramsqueeze on max)
+# ... run your LLM / ML workload ...
+ramsqueeze off      # restore Finder, LaunchAgents, Spotlight, and default Metal cap
+```
 
-| Level | What It Does | Default Metal Limit (8 GB) |
-|---|---|---|
-| `soft` | Quits GUI apps (keeping Finder + terminals) & heavy user background processes | Default (~5.34 GB) |
-| `hard` | + Unloads user `LaunchAgents`, pauses Spotlight, sets `wired_limit_mb`, runs `purge` | `total - 1792 MB` (`6400 MB`) |
-| `extra-hard` | + Quits Finder & unused terminals, global `LaunchAgents` & optional `LaunchDaemons`, stops ~60 non-critical Apple BG agents, runs synthetic `memory_pressure -S` | `total - 1280 MB` (`6912 MB`) |
-| `extra-hard-squeeze` *(aliases: `squeeze`, `max`)* | + Stops 100+ Apple BG agents, `_modelmanagerd`/on-device AI workers, widgets/wallpapers/node/Python, system daemons (`uid < 500`), diet-restarts bloated `KeepAlive` GUI services (`Dock`, `ControlCenter`, `NotificationCenter`, `WindowManager`, `coreaudiod`), 2x `memory_pressure` + `purge` | `total - 1024 MB` (`7168 MB`) |
-| `headless` *(alias: `ssh`)* | For SSH sessions after GUI **Log Out** (`Cmd+Shift+Q`): skips GUI/Finder, preserves Tailscale, sets `pmset -a disablesleep 1`, squeezes system daemons & AI workers, 2x `memory_pressure` + `purge` | `total - 896 MB` (`7296 MB`) |
+> **Tip:** `deep`, `max`, and `headless` authenticate `sudo` upfront before closing any apps (required for `iogpu.wired_limit_mb`, `mdutil`, `memory_pressure`, and `purge`). To approve `sudo` with Touch ID, enable `auth sufficient pam_tid.so` in `/etc/pam.d/sudo_local`. Pass `--no-sudo` for user-space cleanup only.
+
+### 3 Levels & Tradeoffs
+
+| Level | Command | What It Adds | Tradeoff | Metal Cap (8 GB) |
+|---|---|---|---|---|
+| **`light`** | `ramsqueeze light` | Quits GUI apps (keeps Finder & terminals) + heavy cloud/sync helpers | **No `sudo`.** Modest savings (~0.5–1.5 GB); macOS feels normal | Default (~5.34 GB) |
+| **`deep`** *(default)* | `ramsqueeze on` | + Unloads user `LaunchAgents`, pauses Spotlight, raises Metal cap, runs `purge` | Needs `sudo`; Spotlight & background sync paused until `ramsqueeze off` | `total - 1792 MB` (`6400 MB`) |
+| **`max`** | `ramsqueeze max` | + Quits Finder & unused terminals, pauses 100+ Apple BG/AI agents, diet-restarts Dock/ControlCenter, 2× `memory_pressure` + `purge` | Finder & widgets close until `ramsqueeze off` (your active terminal stays protected) | `total - 1024 MB` (`7168 MB`) |
+
+*(Need even more? See **Headless SSH** and **Night Mode** below for `ramsqueeze headless` — Metal cap `total - 896 MB` (`7296 MB`) after GUI Log Out. Legacy commands `enter`/`exit` and `--level soft|hard|extra-hard|extra-hard-squeeze` remain supported.)*
 
 ---
 
@@ -123,13 +118,13 @@ When no GUI user is logged in, `WindowServer` drops from ~500+ MB to ~40 MB and 
    *(If FileVault is enabled and you want a clean reboot straight to the login screen with SSH up, pass `--authrestart` after verifying Remote Login is enabled.)*
 3. Log Out of macOS GUI (`Cmd+Shift+Q`), connect via SSH from another device (or Tailscale), and enter headless mode:
    ```bash
-   ramsqueeze enter --level headless
+   ramsqueeze headless
    llama-server -hf bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M \
      -fa on -ctk q8_0 -ctv q8_0 -c 8192 -np 1 -ngl 99 --host 0.0.0.0 --port 8080
    ```
 4. Restore when done:
    ```bash
-   ramsqueeze exit
+   ramsqueeze off
    ```
 
 ---
@@ -213,6 +208,13 @@ llama-server \
   -c 8192 -np 1 -ngl 99 \
   --port 8080
 ```
+
+## Feedback & Safety Review
+
+`ramsqueeze` is early (`v0.2.0`) and interacts with `sudo`, `sysctl`, `launchctl`, and macOS background agents. If you try `ramsqueeze preview max` or run it on your Mac, [open an issue](https://github.com/Mike7L/ramsqueeze/issues) with:
+- What worked (and your Mac model / RAM / macOS version)
+- Any process that shouldn't be touched or failed to restore on `ramsqueeze off`
+- Any safety edge cases you spot in the code
 
 ## License
 

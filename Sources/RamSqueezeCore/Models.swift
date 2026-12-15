@@ -8,17 +8,17 @@ public enum ModeLevel: String, Codable, CaseIterable, Sendable {
     case extraHardSqueeze = "extra-hard-squeeze"
     case headless
 
-    /// Parse level name or accepted CLI alias (`squeeze`, `max`, `ssh`).
+    /// Parse level name or accepted CLI alias (`light`, `deep`, `max`, `squeeze`, `ssh`).
     public static func parse(_ raw: String) -> ModeLevel? {
         let low = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch low {
-        case "soft":
+        case "light", "soft":
             return .soft
-        case "hard":
+        case "deep", "hard":
             return .hard
         case "extra-hard":
             return .extraHard
-        case "extra-hard-squeeze", "squeeze", "max":
+        case "max", "squeeze", "extra-hard-squeeze":
             return .extraHardSqueeze
         case "headless", "ssh":
             return .headless
